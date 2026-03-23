@@ -1,0 +1,892 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Ideation Portal — Backend API
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  JwtSecretArn:
+    Type: String
+    Description: ARN of the JWT secret in Secrets Manager
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 30
+    MemorySize: !If [IsProd, 512, 256]
+    Environment:
+      Variables:
+        ENVIRONMENT: !Ref Environment
+        JWT_SECRET_ARN: !Ref JwtSecretArn
+        USERS_TABLE: !Ref UsersTable
+        SESSIONS_TABLE: !Ref SessionsTable
+        IDEAS_TABLE: !Ref IdeasTable
+        CO_AUTHOR_INVITATIONS_TABLE: !Ref CoAuthorInvitationsTable
+        FILE_METADATA_TABLE: !Ref FileMetadataTable
+        COMMENTS_TABLE: !Ref CommentsTable
+        CATEGORIES_TABLE: !Ref CategoriesTable
+        CYCLES_TABLE: !Ref CyclesTable
+        CYCLE_ASSIGNMENTS_TABLE: !Ref CycleAssignmentsTable
+        SCORES_TABLE: !Ref ScoresTable
+        BLIND_LIFT_STATUS_TABLE: !Ref BlindLiftStatusTable
+        AWARDS_TABLE: !Ref AwardsTable
+        AUDIT_LOG_TABLE: !Ref AuditLogTable
+        ATTACHMENTS_BUCKET: !Ref AttachmentsBucket
+    Layers:
+      - !Ref SharedLayer
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+  IsNotDev: !Not [!Equals [!Ref Environment, dev]]
+
+Resources:
+
+  # ── Shared Lambda Layer ──────────────────────────────────────────────────────
+  SharedLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub ideation-shared-${Environment}
+      ContentUri: dist/shared/
+      CompatibleRuntimes: [nodejs20.x]
+
+  # ── API Gateway ──────────────────────────────────────────────────────────────
+  IdeationApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub ideation-portal-api-${Environment}
+      StageName: !Ref Environment
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: "'*'"
+      AccessLogDestination:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          LoggingLevel: INFO
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/ideation-portal-${Environment}
+      RetentionInDays: !If [IsNotDev, 90, 30]
+
+  # ── Lambda Functions ─────────────────────────────────────────────────────────
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-auth-${Environment}
+      CodeUri: dist/handlers/
+      Handler: auth-handler.handler
+      MemorySize: 512
+      Role: !GetAtt AuthLambdaRole.Arn
+      ProvisionedConcurrencyConfig: !If [IsProd, {ProvisionedConcurrentExecutions: 2}, !Ref AWS::NoValue]
+      Events:
+        Login: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /auth/login, Method: POST}}
+        Logout: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /auth/logout, Method: POST}}
+        Refresh: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /auth/refresh, Method: POST}}
+
+  UserFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-users-${Environment}
+      CodeUri: dist/handlers/
+      Handler: user-handler.handler
+      Role: !GetAtt UserLambdaRole.Arn
+      Events:
+        ListUsers: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /users, Method: GET}}
+        CreateUser: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /users, Method: POST}}
+        GetUser: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /users/{userId}, Method: GET}}
+        UpdateUser: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /users/{userId}, Method: PUT}}
+        DeactivateUser: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /users/{userId}/deactivate, Method: PUT}}
+        ReactivateUser: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /users/{userId}/reactivate, Method: PUT}}
+        DeleteUser: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /users/{userId}, Method: DELETE}}
+
+  IdeaFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-ideas-${Environment}
+      CodeUri: dist/handlers/
+      Handler: idea-handler.handler
+      Role: !GetAtt IdeaLambdaRole.Arn
+      Events:
+        ListIdeas: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas, Method: GET}}
+        CreateIdea: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas, Method: POST}}
+        GetIdea: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}, Method: GET}}
+        UpdateIdea: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}, Method: PUT}}
+        SubmitIdea: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/submit, Method: POST}}
+        GetUploadUrl: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/attachments/upload-url, Method: POST}}
+        InviteCoAuthor: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/co-authors, Method: POST}}
+        AcceptCoAuthor: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/co-authors/accept, Method: POST}}
+        RemoveCoAuthor: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/co-authors/{userId}, Method: DELETE}}
+
+  CommentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-comments-${Environment}
+      CodeUri: dist/handlers/
+      Handler: comment-handler.handler
+      Role: !GetAtt CommentLambdaRole.Arn
+      Events:
+        ListComments: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/comments, Method: GET}}
+        CreateComment: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/comments, Method: POST}}
+        DeleteComment: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /ideas/{ideaId}/comments/{commentId}, Method: DELETE}}
+
+  CycleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-cycles-${Environment}
+      CodeUri: dist/handlers/
+      Handler: cycle-handler.handler
+      Role: !GetAtt CycleLambdaRole.Arn
+      Events:
+        ListCycles: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles, Method: GET}}
+        CreateCycle: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles, Method: POST}}
+        GetCycle: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}, Method: GET}}
+        OpenCycle: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/open, Method: PUT}}
+        CloseCycle: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/close, Method: PUT}}
+        ArchiveCycle: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/archive, Method: PUT}}
+        GetProgress: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/progress, Method: GET}}
+
+  ScoreFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-scores-${Environment}
+      CodeUri: dist/handlers/
+      Handler: score-handler.handler
+      Role: !GetAtt ScoreLambdaRole.Arn
+      Events:
+        SubmitScore: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/ideas/{ideaId}/scores, Method: POST}}
+        GetScores: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/ideas/{ideaId}/scores, Method: GET}}
+        UnlockScore: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/ideas/{ideaId}/scores/{scoreId}/unlock, Method: PUT}}
+
+  DashboardFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-dashboard-${Environment}
+      CodeUri: dist/handlers/
+      Handler: dashboard-handler.handler
+      Role: !GetAtt DashboardLambdaRole.Arn
+      Events:
+        GetLeaderboard: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/dashboard, Method: GET}}
+
+  AnalyticsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-analytics-${Environment}
+      CodeUri: dist/handlers/
+      Handler: analytics-handler.handler
+      Role: !GetAtt AnalyticsLambdaRole.Arn
+      Events:
+        GetAnalytics: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /analytics, Method: GET}}
+        ExportAnalytics: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /analytics/export, Method: GET}}
+
+  RecognitionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-recognition-${Environment}
+      CodeUri: dist/handlers/
+      Handler: recognition-handler.handler
+      Role: !GetAtt RecognitionLambdaRole.Arn
+      Events:
+        GetWall: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /recognition, Method: GET}}
+        GetTopIdeas: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/recognition/top, Method: GET}}
+        AwardRecognition: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /cycles/{cycleId}/recognition/award, Method: POST}}
+
+  CategoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-categories-${Environment}
+      CodeUri: dist/handlers/
+      Handler: category-handler.handler
+      Role: !GetAtt CategoryLambdaRole.Arn
+      Events:
+        ListCategories: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /categories, Method: GET}}
+        CreateCategory: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /categories, Method: POST}}
+        UpdateCategory: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /categories/{categoryId}, Method: PUT}}
+        DeactivateCategory: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /categories/{categoryId}/deactivate, Method: PUT}}
+
+  AuditFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ideation-audit-${Environment}
+      CodeUri: dist/handlers/
+      Handler: audit-handler.handler
+      Role: !GetAtt AuditLambdaRole.Arn
+      Events:
+        ListAuditLog: {Type: Api, Properties: {RestApiId: !Ref IdeationApi, Path: /audit, Method: GET}}
+
+  # ── DynamoDB Tables ──────────────────────────────────────────────────────────
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-users-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsNotDev, true, false]
+      AttributeDefinitions:
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: email, AttributeType: S}
+      KeySchema:
+        - {AttributeName: userId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema: [{AttributeName: email, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-sessions-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      AttributeDefinitions:
+        - {AttributeName: sessionId, AttributeType: S}
+        - {AttributeName: userId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: sessionId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: userId-index
+          KeySchema: [{AttributeName: userId, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+
+  IdeasTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-ideas-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsNotDev, true, false]
+      AttributeDefinitions:
+        - {AttributeName: ideaId, AttributeType: S}
+        - {AttributeName: status, AttributeType: S}
+        - {AttributeName: department, AttributeType: S}
+      KeySchema:
+        - {AttributeName: ideaId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: status-dept-index
+          KeySchema:
+            - {AttributeName: status, KeyType: HASH}
+            - {AttributeName: department, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+
+  CoAuthorInvitationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-co-author-invitations-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      AttributeDefinitions:
+        - {AttributeName: invitationId, AttributeType: S}
+        - {AttributeName: ideaId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: invitationId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: ideaId-index
+          KeySchema: [{AttributeName: ideaId, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+
+  FileMetadataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-file-metadata-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      AttributeDefinitions:
+        - {AttributeName: ideaId, AttributeType: S}
+        - {AttributeName: fileKey, AttributeType: S}
+      KeySchema:
+        - {AttributeName: ideaId, KeyType: HASH}
+        - {AttributeName: fileKey, KeyType: RANGE}
+
+  CommentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-comments-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      AttributeDefinitions:
+        - {AttributeName: ideaId, AttributeType: S}
+        - {AttributeName: commentId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: ideaId, KeyType: HASH}
+        - {AttributeName: commentId, KeyType: RANGE}
+
+  CategoriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-categories-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      AttributeDefinitions:
+        - {AttributeName: categoryId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: categoryId, KeyType: HASH}
+
+  CyclesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-cycles-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsNotDev, true, false]
+      AttributeDefinitions:
+        - {AttributeName: cycleId, AttributeType: S}
+        - {AttributeName: status, AttributeType: S}
+      KeySchema:
+        - {AttributeName: cycleId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: status-index
+          KeySchema: [{AttributeName: status, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+
+  CycleAssignmentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-cycle-assignments-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      AttributeDefinitions:
+        - {AttributeName: cycleId, AttributeType: S}
+        - {AttributeName: assigneeId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: cycleId, KeyType: HASH}
+        - {AttributeName: assigneeId, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: assigneeId-index
+          KeySchema: [{AttributeName: assigneeId, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+
+  ScoresTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-scores-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsNotDev, true, false]
+      AttributeDefinitions:
+        - {AttributeName: cycleIdeaKey, AttributeType: S}
+        - {AttributeName: panelMemberId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: cycleIdeaKey, KeyType: HASH}
+        - {AttributeName: panelMemberId, KeyType: RANGE}
+
+  BlindLiftStatusTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-blind-lift-status-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      AttributeDefinitions:
+        - {AttributeName: cycleIdeaKey, AttributeType: S}
+      KeySchema:
+        - {AttributeName: cycleIdeaKey, KeyType: HASH}
+
+  AwardsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-awards-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsNotDev, true, false]
+      AttributeDefinitions:
+        - {AttributeName: cycleId, AttributeType: S}
+        - {AttributeName: rank, AttributeType: N}
+      KeySchema:
+        - {AttributeName: cycleId, KeyType: HASH}
+        - {AttributeName: rank, KeyType: RANGE}
+
+  AuditLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ideation-audit-log-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification: {SSEEnabled: true}
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsNotDev, true, false]
+      AttributeDefinitions:
+        - {AttributeName: date, AttributeType: S}
+        - {AttributeName: timestampEventId, AttributeType: S}
+        - {AttributeName: actorId, AttributeType: S}
+        - {AttributeName: actionType, AttributeType: S}
+      KeySchema:
+        - {AttributeName: date, KeyType: HASH}
+        - {AttributeName: timestampEventId, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: actorId-index
+          KeySchema: [{AttributeName: actorId, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+        - IndexName: actionType-index
+          KeySchema: [{AttributeName: actionType, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+
+  # ── S3 Buckets ───────────────────────────────────────────────────────────────
+  AttachmentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ideation-attachments-${Environment}-${AWS::AccountId}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteMultipartUpload
+            Status: Enabled
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ideation-frontend-${Environment}-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${FrontendBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}
+
+  # ── CloudFront ───────────────────────────────────────────────────────────────
+  CloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ideation-oac-${Environment}
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2
+        PriceClass: !If [IsProd, PriceClass_All, PriceClass_100]
+        Origins:
+          - Id: FrontendS3Origin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            S3OriginConfig: {}
+            OriginAccessControlId: !GetAtt CloudFrontOAC.Id
+        DefaultCacheBehavior:
+          TargetOriginId: FrontendS3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # CachingOptimized
+          Compress: true
+        CustomErrorResponses:
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+
+  # ── Secrets Manager ──────────────────────────────────────────────────────────
+  JwtSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub ideation-portal/${Environment}/jwt-secret
+      Description: JWT signing secret for Ideation Portal
+      GenerateSecretString:
+        SecretStringTemplate: '{}'
+        GenerateStringKey: value
+        PasswordLength: 64
+        ExcludeCharacters: '"@/\'
+
+  # ── CloudWatch Alarms ────────────────────────────────────────────────────────
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ideation-alerts-${Environment}
+
+  ApiGateway5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ideation-api-5xx-${Environment}
+      MetricName: 5XXError
+      Namespace: AWS/ApiGateway
+      Dimensions:
+        - {Name: ApiName, Value: !Sub ideation-portal-api-${Environment}}
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Ref AlertTopic]
+
+  ApiGateway4xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ideation-api-4xx-${Environment}
+      MetricName: 4XXError
+      Namespace: AWS/ApiGateway
+      Dimensions:
+        - {Name: ApiName, Value: !Sub ideation-portal-api-${Environment}}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 50
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Ref AlertTopic]
+
+  # ── IAM Roles ────────────────────────────────────────────────────────────────
+  AuthLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-auth-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: AuthPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource:
+                  - !GetAtt UsersTable.Arn
+                  - !Sub ${UsersTable.Arn}/index/*
+                  - !GetAtt SessionsTable.Arn
+                  - !Sub ${SessionsTable.Arn}/index/*
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  UserLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-user-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: UserPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query, dynamodb:Scan]
+                Resource:
+                  - !GetAtt UsersTable.Arn
+                  - !Sub ${UsersTable.Arn}/index/*
+                  - !GetAtt AuditLogTable.Arn
+                  - !Sub ${AuditLogTable.Arn}/index/*
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  IdeaLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-idea-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: IdeaPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource:
+                  - !GetAtt IdeasTable.Arn
+                  - !Sub ${IdeasTable.Arn}/index/*
+                  - !GetAtt CoAuthorInvitationsTable.Arn
+                  - !Sub ${CoAuthorInvitationsTable.Arn}/index/*
+                  - !GetAtt FileMetadataTable.Arn
+                  - !GetAtt CategoriesTable.Arn
+                  - !GetAtt AuditLogTable.Arn
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${AttachmentsBucket.Arn}/*
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  CommentLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-comment-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CommentPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource:
+                  - !GetAtt CommentsTable.Arn
+                  - !GetAtt IdeasTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  CycleLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-cycle-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CyclePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query, dynamodb:Scan]
+                Resource:
+                  - !GetAtt CyclesTable.Arn
+                  - !Sub ${CyclesTable.Arn}/index/*
+                  - !GetAtt CycleAssignmentsTable.Arn
+                  - !Sub ${CycleAssignmentsTable.Arn}/index/*
+                  - !GetAtt ScoresTable.Arn
+                  - !GetAtt AuditLogTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  ScoreLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-score-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ScorePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
+                Resource:
+                  - !GetAtt ScoresTable.Arn
+                  - !GetAtt BlindLiftStatusTable.Arn
+                  - !GetAtt CycleAssignmentsTable.Arn
+                  - !Sub ${CycleAssignmentsTable.Arn}/index/*
+                  - !GetAtt AuditLogTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  DashboardLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-dashboard-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DashboardPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:Scan]
+                Resource:
+                  - !GetAtt ScoresTable.Arn
+                  - !GetAtt BlindLiftStatusTable.Arn
+                  - !GetAtt IdeasTable.Arn
+                  - !Sub ${IdeasTable.Arn}/index/*
+                  - !GetAtt CyclesTable.Arn
+                  - !GetAtt CycleAssignmentsTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  AnalyticsLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-analytics-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: AnalyticsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:Scan]
+                Resource:
+                  - !GetAtt ScoresTable.Arn
+                  - !GetAtt IdeasTable.Arn
+                  - !Sub ${IdeasTable.Arn}/index/*
+                  - !GetAtt CyclesTable.Arn
+                  - !GetAtt UsersTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  RecognitionLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-recognition-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: RecognitionPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query, dynamodb:Scan]
+                Resource:
+                  - !GetAtt AwardsTable.Arn
+                  - !GetAtt CyclesTable.Arn
+                  - !GetAtt ScoresTable.Arn
+                  - !GetAtt IdeasTable.Arn
+                  - !GetAtt AuditLogTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  CategoryLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-category-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CategoryPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Scan]
+                Resource:
+                  - !GetAtt CategoriesTable.Arn
+                  - !GetAtt AuditLogTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+  AuditLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ideation-audit-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: AuditPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                # Read-only on audit log — no DeleteItem or UpdateItem
+                Action: [dynamodb:Query, dynamodb:Scan]
+                Resource:
+                  - !GetAtt AuditLogTable.Arn
+                  - !Sub ${AuditLogTable.Arn}/index/*
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref JwtSecret
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${IdeationApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}
+  CloudFrontUrl:
+    Value: !Sub https://${CloudFrontDistribution.DomainName}
+  AttachmentsBucketName:
+    Value: !Ref AttachmentsBucket
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+  JwtSecretArn:
+    Value: !Ref JwtSecret

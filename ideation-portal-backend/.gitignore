@@ -1,0 +1,42 @@
+# ── OS ────────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.idea/
+*.swp
+*~
+
+# ── Environment / Secrets ─────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ── AWS ───────────────────────────────────────────────────────────────────────
+.aws-sam/
+# samconfig.toml contains non-sensitive deploy config — committed intentionally
+# but override files are local only
+samconfig.local.toml
+
+# ── Node ──────────────────────────────────────────────────────────────────────
+node_modules/
+npm-debug.log*
+.npm
+
+# ── TypeScript build output ───────────────────────────────────────────────────
+dist/
+*.js.map
+*.d.ts.map
+
+# ── Test / Coverage ───────────────────────────────────────────────────────────
+coverage/
+.nyc_output/
+
+# ── Integration test secrets ──────────────────────────────────────────────────
+tests/integration/.env.test
+
+# ── Logs ──────────────────────────────────────────────────────────────────────
+*.log
+logs/

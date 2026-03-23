@@ -1,0 +1,28 @@
+version = 0.1
+
+[dev.deploy.parameters]
+stack_name = "ideation-portal-dev"
+resolve_s3 = true
+s3_prefix = "ideation-portal"
+region = "us-east-1"
+confirm_changeset = false
+capabilities = "CAPABILITY_IAM CAPABILITY_NAMED_IAM"
+parameter_overrides = "Environment=dev JwtSecretArn=/placeholder"
+
+[staging.deploy.parameters]
+stack_name = "ideation-portal-staging"
+resolve_s3 = true
+s3_prefix = "ideation-portal"
+region = "us-east-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM CAPABILITY_NAMED_IAM"
+parameter_overrides = "Environment=staging JwtSecretArn=/placeholder"
+
+[prod.deploy.parameters]
+stack_name = "ideation-portal-prod"
+resolve_s3 = true
+s3_prefix = "ideation-portal"
+region = "us-east-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM CAPABILITY_NAMED_IAM"
+parameter_overrides = "Environment=prod JwtSecretArn=/placeholder"

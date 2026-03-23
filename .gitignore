@@ -1,0 +1,78 @@
+# ── OS ────────────────────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ── IDE / Editor ──────────────────────────────────────────────────────────────
+.vscode/settings.json
+.vscode/launch.json
+.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Kiro IDE ──────────────────────────────────────────────────────────────────
+.kiro/settings/
+.kiro/cache/
+
+# ── Environment / Secrets ─────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ── AWS ───────────────────────────────────────────────────────────────────────
+.aws/credentials
+samconfig.local.toml
+
+# ── Node — raíz y subproyectos ────────────────────────────────────────────────
+**/node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.npm
+.yarn/cache
+.pnp.*
+
+# ── TypeScript build output ───────────────────────────────────────────────────
+**/dist/
+**/build/
+**/*.js.map
+**/*.d.ts.map
+
+# ── SAM build artifacts ───────────────────────────────────────────────────────
+**/.aws-sam/
+
+# ── Vite ──────────────────────────────────────────────────────────────────────
+**/dist-ssr/
+
+# ── Test / Coverage ───────────────────────────────────────────────────────────
+**/coverage/
+**/.nyc_output/
+**/*.lcov
+
+# ── E2E test artifacts (Playwright / Cypress) ─────────────────────────────────
+**/tests/e2e/results/
+**/tests/e2e/screenshots/
+**/tests/e2e/videos/
+**/playwright-report/
+**/cypress/videos/
+**/cypress/screenshots/
+
+# ── Integration test secrets ──────────────────────────────────────────────────
+**/tests/integration/.env.test
+
+# ── Logs ──────────────────────────────────────────────────────────────────────
+**/*.log
+**/logs/
